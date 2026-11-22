@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="A simple local home for your monthly spending.">
+  <title>Monthly — your spending, simply</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-icon" aria-hidden="true">m.</span><span>monthly<span class="brand-period">.</span></span></div>
+    <div class="top-actions"><span class="local-label"><span aria-hidden="true">◉</span> Saved on this computer</span><a class="button quiet" href="/api/backup" download>Back up data</a></div>
+  </header>
+  <main>
+    <section class="page-heading">
+      <div><p class="eyebrow">YOUR MONEY, AT A GLANCE</p><h1>A little clarity.<br> A better month.</h1><p class="intro">Import your transactions. Give them a genre. See where you stand.</p></div>
+      <button class="button primary" id="open-import"><span aria-hidden="true">＋</span> Import CSV</button>
+    </section>
+
+    <div class="month-toolbar">
+      <div class="month-picker"><button id="previous-month" class="icon-button" aria-label="Previous month">‹</button><label class="sr-only" for="month">Selected month</label><input id="month" type="month" required><button id="next-month" class="icon-button" aria-label="Next month">›</button></div>
+      <span id="month-context" class="muted">Calendar month · GBP</span>
+    </div>
+
+    <section class="summary" aria-label="Monthly summary">
+      <article class="summary-card main-summary"><span class="summary-label">Spent this month</span><strong id="total-spend">£0.00</strong><span class="summary-detail">Purchases less refunds · excludes marked genres</span></article>
+      <article class="summary-card"><span class="summary-label">Still to tag</span><strong id="untagged-count">0 <small>transactions</small></strong><button id="show-untagged" class="text-button">Find untagged transactions</button></article>
+      <article class="summary-card"><span class="summary-label">Over their limit</span><strong id="over-count">0 <small>genres</small></strong><span id="over-detail" class="summary-detail">Set a genre limit to track your spending.</span></article>
+    </section>
+
+    <div class="content-grid">
+      <section class="panel transactions-panel" aria-labelledby="transactions-heading">
+        <div class="panel-title"><div><h2 id="transactions-heading">Transactions</h2><p id="transaction-count" class="muted">Nothing imported yet</p></div><span class="subtle-badge">Barclaycard</span></div>
+        <div class="filters"><label class="search-field"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Find a transaction…" aria-label="Search transactions"></label><label class="sr-only" for="genre-filter">Filter by genre</label><select id="genre-filter"><option value="all">All genres</option><option value="untagged">Untagged</option></select></div>
+        <div id="empty-state" class="empty-state" hidden><div class="empty-icon" aria-hidden="true">≡</div><h3 id="empty-title">Make this month yours</h3><p id="empty-description">Import a Barclaycard CSV to start organising your spending.</p><button id="empty-import" class="button secondary">Import your first CSV</button></div>
+        <div class="table-wrap" id="transaction-table"><table><thead><tr><th scope="col">Date</th><th scope="col">Transaction</th><th scope="col" class="amount">Amount</th><th scope="col">Genre</th></tr></thead><tbody id="transactions"></tbody></table></div>
+        <div class="table-footer"><span id="filter-count"></span><span>Tags save automatically</span></div>
+      </section>
+
+      <aside class="panel genres-panel" aria-labelledby="genres-heading"><div class="panel-title"><div><h2 id="genres-heading">Spending by genre</h2><p class="muted">Your month, broken down.</p></div><button class="text-button" id="manage-genres">Manage</button></div><div id="genre-breakdown"></div><button id="add-genre" class="add-genre">＋ Create a genre</button><p class="panel-note">Limits carry forward each month. Refunds reduce the genre’s spend.</p></aside>
+    </div>
+    <footer class="page-footer"><span>No bank connection. No subscription. Just your numbers.</span><span>Local · Private · Yours</span></footer>
+  </main>
+
+  <dialog id="import-dialog" aria-labelledby="import-title">
+    <div class="dialog-heading"><div><p class="eyebrow">BRING YOUR NUMBERS</p><h2 id="import-title">Import Barclaycard CSV</h2></div><button class="icon-button close-dialog" aria-label="Close import">×</button></div>
+    <p class="muted">Choose a transaction export. You’ll review it before anything is saved.</p>
+    <label class="file-picker" for="csv-file"><span class="file-icon" aria-hidden="true">＋</span><strong>Choose your CSV file</strong><span id="file-label">Barclaycard transaction exports · up to 7 MB</span><input id="csv-file" type="file" accept=".csv,text/csv"></label>
+    <p class="fine-print">Expected columns: Date, Account/Card No, Amount, Subcategory, Memo.</p>
+    <p id="import-error" class="error-message" role="alert" hidden></p>
+    <div id="import-preview" hidden><div class="import-counts"><div><strong id="new-count">0</strong><span>new transactions</span></div><div><strong id="duplicate-count">0</strong><span>duplicates skipped</span></div><div><strong id="invalid-count">0</strong><span>invalid rows</span></div></div><p id="import-range" class="muted"></p><div id="invalid-rows" class="error-message" hidden></div><div class="preview-scroll"><table><thead><tr><th>Date</th><th>Transaction</th><th class="amount">Amount</th><th>Import status</th></tr></thead><tbody id="preview-rows"></tbody></table></div><p class="fine-print">Identical purchases are counted separately. Invalid rows must be fixed before importing; no rows will be saved until then.</p></div>
+    <div class="dialog-actions"><button class="button quiet close-dialog">Cancel</button><button id="confirm-import" class="button primary" disabled>Import transactions</button></div>
+  </dialog>
+
+  <dialog id="genres-dialog" aria-labelledby="manage-title"><div class="dialog-heading"><div><p class="eyebrow">MAKE IT PERSONAL</p><h2 id="manage-title">Your genres</h2></div><button class="icon-button close-dialog" aria-label="Close genres">×</button></div><p class="muted">Name your genres and decide what counts as spending.</p><div id="genre-management-list"></div><div class="dialog-actions"><button class="button quiet close-dialog">Done</button><button id="manage-add-genre" class="button primary">Create a genre</button></div></dialog>
+
+  <dialog id="genre-dialog" aria-labelledby="genre-title"><form id="genre-form"><div class="dialog-heading"><div><p class="eyebrow">A PLACE FOR EVERY PURCHASE</p><h2 id="genre-title">Create a genre</h2></div><button type="button" class="icon-button close-dialog" aria-label="Close genre editor">×</button></div><label class="field">Genre name<input id="genre-name" type="text" maxlength="60" placeholder="e.g. Groceries" required autocomplete="off"></label><label class="check-field"><input id="genre-excluded" type="checkbox"><span>Exclude from spending<small>For repayments, transfers or anything you don’t want counted.</small></span></label><label class="field" id="limit-field">Monthly spending limit <span class="optional">optional</span><div class="currency-input"><span>£</span><input id="genre-limit" type="number" min="0" step="0.01" inputmode="decimal" placeholder="No limit"></div></label><p id="limit-note" class="fine-print"></p><p id="genre-error" class="error-message" role="alert" hidden></p><div class="dialog-actions"><button type="button" class="button quiet close-dialog">Cancel</button><button type="submit" class="button primary" id="save-genre">Save genre</button></div></form></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <div id="loading-error" class="connection-error" role="alert" hidden></div>
+</body>
+</html>

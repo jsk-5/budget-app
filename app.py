@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""A private, local Barclaycard spending tracker. Python standard library only."""
+from __future__ import annotations
+
+import argparse
+import collections
+from contextlib import contextmanager
+import csv
+import datetime as dt
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import sys
+from decimal import Decimal, InvalidOperation
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+import webbrowser
+
+ROOT = Path(__file__).resolve().parent
+HEADERS = ['Date', 'Account/Card No', 'Amount', 'Subcategory', 'Memo']
+MAX_BODY = 8 * 1024 * 1024
+
+
+def clean(value):
+    return ' '.join(value.split())
+
+
+def money(value):
+    """Parse pounds into integer pennies without rounding bank amounts."""
+    value = str(value).strip().replace('£', '')
+    if not re.fullmatch(r'-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?', value):
+        raise ValueError('Use an amount such as 24.50 or 1,200.00.')
+    try:
+        pennies = Decimal(value.replace(',', '')) * 100
+        if abs(pennies) > 10**12:
+            raise ValueError('Amount is too large.')
+        return int(pennies)
+    except InvalidOperation:
+        raise ValueError('Invalid amount.') from None
+
+
+def valid_month(value):
+    if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}', value):
+        raise ValueError('Choose a month.')
+    try:
+        dt.date.fromisoformat(value + '-01')
+    except ValueError:
+        raise ValueError('Choose a valid month.') from None
+    return value
+
+
+def merchant_for(memo):
+    # Barclaycard pads the merchant name before its expanded location/reference.
+    # Conservative matching: never guess using partial or fuzzy merchant names.
+    name = clean(re.split(r'\t| {2,}', memo.strip(), maxsplit=1)[0])
+    return name or clean(memo)
+
+
+def parse_csv(text):
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError('Choose a non-empty Barclaycard CSV file.')
+    reader = csv.reader(io.StringIO(text.lstrip('\ufeff'), newline=''), strict=True)
+    try:
+        headers = [h.strip() for h in next(reader)]
+    except (StopIteration, csv.Error):
+        raise ValueError('The CSV header could not be read.') from None
+    if len(headers) != len(set(headers)) or set(headers) != set(HEADERS):
+        raise ValueError('Expected Barclaycard columns: ' + ', '.join(HEADERS))
+    rows, errors = [], []
+    try:
+        for values in reader:
+            line = reader.line_num
+            if not values or not any(v.strip() for v in values):
+                continue
+            if len(values) != len(headers):
+                errors.append({'line': line, 'message': 'Wrong number of columns.'})
+                continue
+            r = dict(zip(headers, values))
+            try:
+                if not re.fullmatch(r'\d{2}/\d{2}/\d{4}', r['Date'].strip()):
+                    raise ValueError('Date must use DD/MM/YYYY.')
+                date = dt.datetime.strptime(r['Date'].strip(), '%d/%m/%Y').date().isoformat()
+                amount = money(r['Amount'])
+                account, subtype, memo = (clean(r[k]) for k in ('Account/Card No', 'Subcategory', 'Memo'))
+                if not account or not subtype or not memo:
+                    raise ValueError('Account, subcategory and memo must not be empty.')
+                merchant = merchant_for(r['Memo'])
+                canonical = json.dumps([account, date, amount, subtype, memo], ensure_ascii=False)
+                fingerprint = hashlib.sha256(canonical.encode()).hexdigest()
+                rows.append(dict(line=line, date=date, account=account, amount=amount,
+                                 subcategory=subtype, memo=memo, merchant=merchant,
+                                 merchant_key=merchant.casefold(), fingerprint=fingerprint))
+            except ValueError as e:
+                errors.append({'line': line, 'message': str(e)})
+    except csv.Error as e:
+        errors.append({'line': reader.line_num, 'message': 'Malformed CSV: ' + str(e)})
+    if not rows and not errors:
+        raise ValueError('This CSV contains no transactions.')
+    return rows, errors
+
+
+class Store:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.connect() as db:
+            db.executescript('''
+                CREATE TABLE IF NOT EXISTS genres (
+                    id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                    excluded INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS limits (
+                    genre_id INTEGER NOT NULL REFERENCES genres(id), month TEXT NOT NULL,
+                    pennies INTEGER, PRIMARY KEY(genre_id, month));
+                CREATE TABLE IF NOT EXISTS merchant_genres (
+                    merchant_key TEXT PRIMARY KEY, genre_id INTEGER REFERENCES genres(id));
+                CREATE TABLE IF NOT EXISTS imports (
+                    id INTEGER PRIMARY KEY, filename TEXT NOT NULL, imported_at TEXT NOT NULL,
+                    added INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS transactions (
+                    id INTEGER PRIMARY KEY, date TEXT NOT NULL, account TEXT NOT NULL,
+                    amount INTEGER NOT NULL, subcategory TEXT NOT NULL, memo TEXT NOT NULL,
+                    merchant TEXT NOT NULL, merchant_key TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL, occurrence INTEGER NOT NULL,
+                    genre_id INTEGER REFERENCES genres(id),
+                    import_id INTEGER NOT NULL REFERENCES imports(id),
+                    UNIQUE(fingerprint, occurrence));
+                CREATE INDEX IF NOT EXISTS transactions_date ON transactions(date);
+            ''')
+            if db.execute("SELECT 1 FROM settings WHERE key='repayment_genre'").fetchone() is None:
+                cursor = db.execute("INSERT INTO genres(name,excluded) VALUES('Card repayment',1)")
+                db.execute("INSERT INTO settings VALUES('repayment_genre',?)", (str(cursor.lastrowid),))
+        try:
+            self.path.chmod(0o600)
+        except OSError:
+            pass
+
+    @contextmanager
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        db.execute('PRAGMA foreign_keys=ON')
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def preview(self, text):
+        rows, errors = parse_csv(text)
+        with self.connect() as db:
+            self.classify(db, rows)
+        return self.preview_result(rows, errors)
+
+    def classify(self, db, rows):
+        existing = dict(db.execute('SELECT fingerprint, MAX(occurrence) FROM transactions GROUP BY fingerprint').fetchall())
+        memory = dict(db.execute('SELECT merchant_key,genre_id FROM merchant_genres').fetchall())
+        genres = {r['id']: r['name'] for r in db.execute('SELECT * FROM genres')}
+        repayment = int(db.execute("SELECT value FROM settings WHERE key='repayment_genre'").fetchone()[0])
+        occurrences = collections.Counter()
+        for r in rows:
+            occurrences[r['fingerprint']] += 1
+            r['occurrence'] = occurrences[r['fingerprint']]
+            r['duplicate'] = r['occurrence'] <= existing.get(r['fingerprint'], 0)
+            r['genre_id'] = memory.get(r['merchant_key'])
+            if r['subcategory'].casefold() == 'payment received':
+                r['genre_id'] = repayment
+            r['genre'] = genres.get(r['genre_id'], 'Untagged')
+
+    @staticmethod
+    def preview_result(rows, errors):
+        return {'rows': rows, 'errors': errors, 'added': sum(not r['duplicate'] for r in rows),
+                'duplicates': sum(r['duplicate'] for r in rows),
+                'months': sorted({r['date'][:7] for r in rows})}
+
+    def commit_import(self, text, filename):
+        rows, errors = parse_csv(text)
+        if errors:
+            raise ValueError('Fix the invalid rows before importing. Nothing has been saved.')
+        with self.connect() as db:
+            # Serialise matching and inserting so simultaneous imports cannot race.
+            db.execute('BEGIN IMMEDIATE')
+            self.classify(db, rows)
+            new = [r for r in rows if not r['duplicate']]
+            if new:
+                cursor = db.execute('INSERT INTO imports(filename,imported_at,added) VALUES(?,?,?)',
+                                    (Path(str(filename)).name[:240], dt.datetime.now(dt.timezone.utc).isoformat(), len(new)))
+                for r in new:
+                    fields = ['date','account','amount','subcategory','memo','merchant','merchant_key',
+                              'fingerprint','occurrence','genre_id']
+                    db.execute('INSERT INTO transactions(' + ','.join(fields) + ',import_id) VALUES(' +
+                               ','.join('?' for _ in range(11)) + ')', [r[k] for k in fields] + [cursor.lastrowid])
+            return self.preview_result(rows, errors)
+
+    def state(self, month):
+        month = valid_month(month)
+        with self.connect() as db:
+            genres = [dict(r) for r in db.execute('''SELECT g.*,
+                (SELECT pennies FROM limits WHERE genre_id=g.id AND month<=? ORDER BY month DESC LIMIT 1) AS spending_limit
+                FROM genres g ORDER BY g.excluded, g.name COLLATE NOCASE''', (month,))]
+            transactions = [dict(r) for r in db.execute('''SELECT t.*,g.name AS genre,g.excluded
+                FROM transactions t LEFT JOIN genres g ON g.id=t.genre_id
+                WHERE substr(t.date,1,7)=? ORDER BY t.date DESC,t.id DESC''', (month,))]
+            months = [r[0] for r in db.execute('SELECT DISTINCT substr(date,1,7) FROM transactions ORDER BY 1 DESC')]
+            return {'month': month, 'genres': genres, 'transactions': transactions, 'months': months,
+                    'total_transactions': db.execute('SELECT COUNT(*) FROM transactions').fetchone()[0]}
+
+    def save_genre(self, data):
+        name = clean(str(data.get('name', '')))
+        if not name or len(name) > 60:
+            raise ValueError('Give the genre a name of 1–60 characters.')
+        if not isinstance(data.get('excluded', False), bool):
+            raise ValueError('Invalid exclusion setting.')
+        excluded = int(data.get('excluded', False))
+        month = valid_month(data.get('month'))
+        limit = data.get('limit', '')
+        pennies = None if str(limit).strip() == '' else money(limit)
+        if pennies is not None and pennies < 0:
+            raise ValueError('A spending limit cannot be negative.')
+        with self.connect() as db:
+            genre_id = data.get('id')
+            if genre_id is None:
+                genre_id = db.execute('INSERT INTO genres(name,excluded) VALUES(?,?)', (name,excluded)).lastrowid
+            else:
+                if not db.execute('SELECT id FROM genres WHERE id=?', (genre_id,)).fetchone():
+                    raise ValueError('Genre not found.')
+                db.execute('UPDATE genres SET name=?,excluded=? WHERE id=?', (name,excluded,genre_id))
+            if data.get('update_limit', True):
+                db.execute('DELETE FROM limits WHERE genre_id=? AND month>=?', (genre_id,month))
+                db.execute('INSERT INTO limits(genre_id,month,pennies) VALUES(?,?,?)', (genre_id,month,pennies))
+        return {'id': genre_id}
+
+    def tag(self, transaction_id, genre_id):
+        with self.connect() as db:
+            r = db.execute('SELECT merchant_key FROM transactions WHERE id=?', (transaction_id,)).fetchone()
+            if not r:
+                raise ValueError('Transaction not found.')
+            if genre_id is not None and not db.execute('SELECT 1 FROM genres WHERE id=?', (genre_id,)).fetchone():
+                raise ValueError('Genre not found.')
+            db.execute('UPDATE transactions SET genre_id=? WHERE id=?', (genre_id,transaction_id))
+            db.execute('''INSERT INTO merchant_genres VALUES(?,?) ON CONFLICT(merchant_key)
+                       DO UPDATE SET genre_id=excluded.genre_id''', (r['merchant_key'],genre_id))
+        return {'saved': True}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = 'LocalBudget/1.0'
+
+    def log_message(self, format, *args):
+        # Keep account data, transaction details and URL parameters out of logs.
+        pass
+
+    def send(self, status, body, content_type='application/json; charset=utf-8', attachment=None):
+        if not isinstance(body, bytes):
+            body = json.dumps(body, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        if attachment:
+            self.send_header('Content-Disposition', 'attachment; filename="' + attachment + '"')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def allowed(self):
+        port = self.server.server_address[1]
+        if self.headers.get('Host') not in (f'127.0.0.1:{port}', f'localhost:{port}'):
+            self.send(403, {'error': 'Open this app using its localhost address.'})
+            return False
+        return True
+
+    def do_GET(self):
+        if not self.allowed():
+            return
+        url = urlsplit(self.path)
+        try:
+            if url.path == '/api/state':
+                month = parse_qs(url.query).get('month', [dt.date.today().strftime('%Y-%m')])[0]
+                self.send(200, self.server.store.state(month) | {'token': self.server.token})
+            elif url.path == '/api/backup':
+                # sqlite backup produces a consistent snapshot, even during a write.
+                target = sqlite3.connect(':memory:')
+                with self.server.store.connect() as source:
+                    source.backup(target)
+                blob = target.serialize()
+                target.close()
+                self.send(200, blob, 'application/vnd.sqlite3', f'budget-backup-{dt.date.today()}.sqlite3')
+            elif url.path in ('/', '/app.js', '/style.css'):
+                name = {'/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css'}[url.path]
+                kind = {'index.html':'text/html', 'app.js':'text/javascript', 'style.css':'text/css'}[name]
+                self.send(200, (ROOT / 'static' / name).read_bytes(), kind + '; charset=utf-8')
+            elif url.path == '/favicon.ico':
+                self.send(204, b'', 'image/x-icon')
+            else:
+                self.send(404, {'error':'Not found.'})
+        except ValueError as e:
+            self.send(400, {'error': str(e)})
+
+    def do_POST(self):
+        if not self.allowed():
+            return
+        if not secrets.compare_digest(self.headers.get('X-App-Token', ''), self.server.token):
+            self.send(403, {'error': 'Refresh the page and try again.'})
+            return
+        if self.headers.get_content_type() != 'application/json':
+            self.send(415, {'error': 'Expected JSON.'})
+            return
+        try:
+            length = int(self.headers.get('Content-Length', 0))
+            if length <= 0 or length > MAX_BODY:
+                raise ValueError('Choose a CSV smaller than 8 MB.')
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError('Invalid request.')
+            path = urlsplit(self.path).path
+            if path == '/api/preview':
+                result = self.server.store.preview(data.get('csv'))
+            elif path == '/api/import':
+                result = self.server.store.commit_import(data.get('csv'), data.get('filename', 'transactions.csv'))
+            elif path == '/api/genre':
+                result = self.server.store.save_genre(data)
+            elif path == '/api/tag':
+                result = self.server.store.tag(data.get('id'), data.get('genre_id'))
+            else:
+                self.send(404, {'error': 'Not found.'})
+                return
+            self.send(200, result)
+        except sqlite3.IntegrityError:
+            self.send(400, {'error': 'A genre with that name already exists.'})
+        except (ValueError, TypeError, KeyError) as e:
+            self.send(400, {'error': str(e)})
+        except sqlite3.Error:
+            self.send(500, {'error': 'Could not save to the local database. Please try again.'})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--port', type=int, default=8765)
+    parser.add_argument('--db', type=Path, default=ROOT / 'data' / 'budget.sqlite3')
+    parser.add_argument('--no-browser', action='store_true')
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        server = ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
+    except OSError as e:
+        sys.exit(f'Could not start: {e}. Try python3 app.py --port 8766')
+    server.store = Store(args.db)
+    server.token = secrets.token_urlsafe(32)
+    address = f'http://127.0.0.1:{server.server_address[1]}'
+    print(f'Your budget app is ready: {address}', flush=True)
+    print('Everything is stored locally. Press Ctrl+C to stop.', flush=True)
+    if not args.no_browser:
+        webbrowser.open(address)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print('\nBudget app stopped.')
+    finally:
+        server.server_close()
+
+
+if __name__ == '__main__':
+    main()
