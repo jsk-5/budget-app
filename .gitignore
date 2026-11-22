@@ -6,6 +6,22 @@ __pycache__/
 *.sqlite3-*
 *.csv
 /outputs/app-preview.png
+# Generated outputs may contain financial information; keep only the user guide.
+/outputs/*
+!/outputs/README.md
+# Local credentials, private keys and alternate database/statement formats.
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.ofx
+*.qif
 .aws/
 .codex/
 .agents/
