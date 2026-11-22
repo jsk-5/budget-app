@@ -1,10 +1,11 @@
 import csv
+import datetime as dt
 import io
 from pathlib import Path
 import tempfile
 import unittest
 
-from app import Store, HEADERS, money, parse_csv
+from app import Store, HEADERS, money, parse_csv, period_bounds, period_month
 
 
 def csv_text(*rows):
@@ -132,6 +133,75 @@ class BudgetTests(unittest.TestCase):
     def test_empty_or_wrong_csv_rejected(self):
         for source in ['', 'Date,Amount\n10/11/2026,5',csv_text()]:
             with self.assertRaises(ValueError): self.store.preview(source)
+
+    def test_payday_setting_persists_and_validates_without_changing_data(self):
+        self.assertEqual(self.store.state('2026-11')['payday'],1)
+        self.store.save_settings({'payday':25})
+        self.assertEqual(Store(self.path).state('2026-11')['payday'],25)
+        for invalid in [0,32,-1,1.5,'25',None,True]:
+            with self.assertRaises(ValueError): self.store.save_settings({'payday':invalid})
+        self.assertEqual(self.store.state('2026-11')['payday'],25)
+
+    def test_period_includes_payday_and_excludes_next_payday(self):
+        self.store.save_settings({'payday':25})
+        self.store.commit_import(csv_text(*(purchase(date) for date in
+            ['24/11/2026','25/11/2026','24/12/2026','25/12/2026'])),'period.csv')
+        period=self.store.state('2026-11')
+        self.assertEqual((period['period_start'],period['period_end'],period['next_payday']),
+                         ('2026-11-25','2026-12-24','2026-12-25'))
+        self.assertEqual({t['date'] for t in period['transactions']},{'2026-11-25','2026-12-24'})
+        self.assertEqual([t['date'] for t in self.store.state('2026-12')['transactions']],['2026-12-25'])
+
+    def test_short_months_and_year_rollover(self):
+        cases=[('2026-01',31,'2026-01-31','2026-02-28'),
+               ('2026-02',31,'2026-02-28','2026-03-31'),
+               ('2024-02',31,'2024-02-29','2024-03-31'),
+               ('2026-04',31,'2026-04-30','2026-05-31'),
+               ('2026-12',25,'2026-12-25','2027-01-25')]
+        for month,payday,start,end in cases:
+            with self.subTest(month=month,payday=payday):
+                self.assertEqual(tuple(d.isoformat() for d in period_bounds(month,payday)),(start,end))
+
+    def test_periods_partition_dates_without_gaps_or_overlap(self):
+        start=dt.date(2023,12,1)
+        for payday in [1,25,29,30,31]:
+            for offset in range(180):
+                date=start+dt.timedelta(days=offset)
+                month=period_month(date,payday)
+                first,next_payday=period_bounds(month,payday)
+                self.assertTrue(first<=date<next_payday)
+                self.assertEqual(period_month(first,payday),month)
+                self.assertNotEqual(period_month(next_payday,payday),month)
+
+    def test_payday_regroups_transactions_preserving_tags_and_limits(self):
+        self.store.commit_import(csv_text(purchase('26/11/2026'),purchase('10/12/2026','-2.00')),'before.csv')
+        food=self.genre(limit='20')
+        for month in ['2026-11','2026-12']:
+            for t in self.store.state(month)['transactions']: self.store.tag(t['id'],food)
+        self.store.save_settings({'payday':25})
+        state=self.store.state('2026-11')
+        self.assertEqual(len(state['transactions']),2)
+        self.assertTrue(all(t['genre_id']==food for t in state['transactions']))
+        self.assertEqual(sum(t['amount'] for t in state['transactions']),300)
+        self.assertEqual(next(g for g in state['genres'] if g['id']==food)['spending_limit'],2000)
+        self.assertEqual(self.store.commit_import(csv_text(purchase('26/11/2026')),'again.csv')['added'],0)
+
+    def test_import_periods_use_saved_payday(self):
+        self.store.save_settings({'payday':25})
+        source=csv_text(purchase('01/11/2026'),purchase('25/11/2026'))
+        self.assertEqual(self.store.preview(source)['periods'],['2026-10','2026-11'])
+        self.assertEqual(self.store.commit_import(source,'periods.csv')['periods'],['2026-10','2026-11'])
+
+    def test_default_view_uses_current_pay_period(self):
+        from unittest.mock import patch
+        class FixedDate(dt.date):
+            @classmethod
+            def today(cls): return cls(2026,1,10)
+        self.store.save_settings({'payday':25})
+        with patch('app.dt.date',FixedDate):
+            state=self.store.state()
+        self.assertEqual(state['month'],'2025-12')
+        self.assertEqual((state['period_start'],state['period_end']),('2025-12-25','2026-01-24'))
 
 
 if __name__ == '__main__':

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import calendar
 import collections
 from contextlib import contextmanager
 import csv
@@ -52,6 +53,27 @@ def valid_month(value):
     except ValueError:
         raise ValueError('Choose a valid month.') from None
     return value
+
+
+def shift_month(month, offset):
+    year, number = map(int, valid_month(month).split('-'))
+    year, index = divmod(year * 12 + number - 1 + offset, 12)
+    return valid_month(f'{year:04d}-{index + 1:02d}')
+
+
+def payday_date(month, payday):
+    year, number = map(int, valid_month(month).split('-'))
+    return dt.date(year, number, min(payday, calendar.monthrange(year, number)[1]))
+
+
+def period_month(date, payday):
+    month = date.strftime('%Y-%m')
+    return shift_month(month, -1) if date < payday_date(month, payday) else month
+
+
+def period_bounds(month, payday):
+    """Start inclusive, next payday exclusive: no double counting at boundaries."""
+    return payday_date(month, payday), payday_date(shift_month(month, 1), payday)
 
 
 def merchant_for(memo):
@@ -163,7 +185,9 @@ class Store:
         genres = {r['id']: r['name'] for r in db.execute('SELECT * FROM genres')}
         repayment = int(db.execute("SELECT value FROM settings WHERE key='repayment_genre'").fetchone()[0])
         occurrences = collections.Counter()
+        payday = self.payday(db)
         for r in rows:
+            r['period'] = period_month(dt.date.fromisoformat(r['date']), payday)
             occurrences[r['fingerprint']] += 1
             r['occurrence'] = occurrences[r['fingerprint']]
             r['duplicate'] = r['occurrence'] <= existing.get(r['fingerprint'], 0)
@@ -176,6 +200,7 @@ class Store:
     def preview_result(rows, errors):
         return {'rows': rows, 'errors': errors, 'added': sum(not r['duplicate'] for r in rows),
                 'duplicates': sum(r['duplicate'] for r in rows),
+                'periods': sorted({r['period'] for r in rows}),
                 'months': sorted({r['date'][:7] for r in rows})}
 
     def commit_import(self, text, filename):
@@ -197,17 +222,35 @@ class Store:
                                ','.join('?' for _ in range(11)) + ')', [r[k] for k in fields] + [cursor.lastrowid])
             return self.preview_result(rows, errors)
 
-    def state(self, month):
-        month = valid_month(month)
+    @staticmethod
+    def payday(db):
+        row = db.execute("SELECT value FROM settings WHERE key='payday'").fetchone()
+        return int(row[0]) if row else 1
+
+    def save_settings(self, data):
+        payday = data.get('payday')
+        if type(payday) is not int or not 1 <= payday <= 31:
+            raise ValueError('Payday must be a whole day from 1 to 31.')
         with self.connect() as db:
+            db.execute("INSERT INTO settings(key,value) VALUES('payday',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(payday),))
+        return {'payday': payday}
+
+    def state(self, month=None):
+        with self.connect() as db:
+            payday = self.payday(db)
+            month = valid_month(month) if month is not None else period_month(dt.date.today(), payday)
+            start, end = period_bounds(month, payday)
             genres = [dict(r) for r in db.execute('''SELECT g.*,
                 (SELECT pennies FROM limits WHERE genre_id=g.id AND month<=? ORDER BY month DESC LIMIT 1) AS spending_limit
                 FROM genres g ORDER BY g.excluded, g.name COLLATE NOCASE''', (month,))]
             transactions = [dict(r) for r in db.execute('''SELECT t.*,g.name AS genre,g.excluded
                 FROM transactions t LEFT JOIN genres g ON g.id=t.genre_id
-                WHERE substr(t.date,1,7)=? ORDER BY t.date DESC,t.id DESC''', (month,))]
-            months = [r[0] for r in db.execute('SELECT DISTINCT substr(date,1,7) FROM transactions ORDER BY 1 DESC')]
+                WHERE t.date>=? AND t.date<? ORDER BY t.date DESC,t.id DESC''', (start.isoformat(),end.isoformat()))]
+            months = sorted({period_month(dt.date.fromisoformat(r[0]), payday)
+                             for r in db.execute('SELECT DISTINCT date FROM transactions')}, reverse=True)
             return {'month': month, 'genres': genres, 'transactions': transactions, 'months': months,
+                    'payday': payday, 'period_start': start.isoformat(),
+                    'period_end': (end - dt.timedelta(days=1)).isoformat(), 'next_payday': end.isoformat(),
                     'total_transactions': db.execute('SELECT COUNT(*) FROM transactions').fetchone()[0]}
 
     def save_genre(self, data):
@@ -283,7 +326,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         try:
             if url.path == '/api/state':
-                month = parse_qs(url.query).get('month', [dt.date.today().strftime('%Y-%m')])[0]
+                month = parse_qs(url.query).get('month', [None])[0]
                 self.send(200, self.server.store.state(month) | {'token': self.server.token})
             elif url.path == '/api/backup':
                 # sqlite backup produces a consistent snapshot, even during a write.
@@ -327,6 +370,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = self.server.store.commit_import(data.get('csv'), data.get('filename', 'transactions.csv'))
             elif path == '/api/genre':
                 result = self.server.store.save_genre(data)
+            elif path == '/api/settings':
+                result = self.server.store.save_settings(data)
             elif path == '/api/tag':
                 result = self.server.store.tag(data.get('id'), data.get('genre_id'))
             else:

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="description" content="A simple local home for your monthly spending.">
+  <meta name="description" content="A simple local home for your spending between paydays.">
   <title>Monthly — your spending, simply</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
@@ -20,12 +20,12 @@
     </section>
 
     <div class="month-toolbar">
-      <div class="month-picker"><button id="previous-month" class="icon-button" aria-label="Previous month">‹</button><label class="sr-only" for="month">Selected month</label><input id="month" type="month" required><button id="next-month" class="icon-button" aria-label="Next month">›</button></div>
-      <span id="month-context" class="muted">Calendar month · GBP</span>
+      <div class="period-navigation"><div class="month-picker"><button id="previous-month" class="icon-button" aria-label="Previous pay period">‹</button><label class="sr-only" for="month">Month in which payday starts the period</label><input id="month" type="month" required><button id="next-month" class="icon-button" aria-label="Next pay period">›</button></div><p id="period-range" class="muted" aria-live="polite"></p></div>
+      <button id="open-payday" class="button secondary">Set payday</button>
     </div>
 
-    <section class="summary" aria-label="Monthly summary">
-      <article class="summary-card main-summary"><span class="summary-label">Spent this month</span><strong id="total-spend">£0.00</strong><span class="summary-detail">Purchases less refunds · excludes marked genres</span></article>
+    <section class="summary" aria-label="Pay period summary">
+      <article class="summary-card main-summary"><span class="summary-label">Spent this pay period</span><strong id="total-spend">£0.00</strong><span class="summary-detail">Purchases less refunds · excludes marked genres</span></article>
       <article class="summary-card"><span class="summary-label">Still to tag</span><strong id="untagged-count">0 <small>transactions</small></strong><button id="show-untagged" class="text-button">Find untagged transactions</button></article>
       <article class="summary-card"><span class="summary-label">Over their limit</span><strong id="over-count">0 <small>genres</small></strong><span id="over-detail" class="summary-detail">Set a genre limit to track your spending.</span></article>
     </section>
@@ -34,12 +34,12 @@
       <section class="panel transactions-panel" aria-labelledby="transactions-heading">
         <div class="panel-title"><div><h2 id="transactions-heading">Transactions</h2><p id="transaction-count" class="muted">Nothing imported yet</p></div><span class="subtle-badge">Barclaycard</span></div>
         <div class="filters"><label class="search-field"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Find a transaction…" aria-label="Search transactions"></label><label class="sr-only" for="genre-filter">Filter by genre</label><select id="genre-filter"><option value="all">All genres</option><option value="untagged">Untagged</option></select></div>
-        <div id="empty-state" class="empty-state" hidden><div class="empty-icon" aria-hidden="true">≡</div><h3 id="empty-title">Make this month yours</h3><p id="empty-description">Import a Barclaycard CSV to start organising your spending.</p><button id="empty-import" class="button secondary">Import your first CSV</button></div>
+        <div id="empty-state" class="empty-state" hidden><div class="empty-icon" aria-hidden="true">≡</div><h3 id="empty-title">Make this pay period yours</h3><p id="empty-description">Import a Barclaycard CSV to start organising your spending.</p><button id="empty-import" class="button secondary">Import your first CSV</button></div>
         <div class="table-wrap" id="transaction-table"><table><thead><tr><th scope="col">Date</th><th scope="col">Transaction</th><th scope="col" class="amount">Amount</th><th scope="col">Genre</th></tr></thead><tbody id="transactions"></tbody></table></div>
         <div class="table-footer"><span id="filter-count"></span><span>Tags save automatically</span></div>
       </section>
 
-      <aside class="panel genres-panel" aria-labelledby="genres-heading"><div class="panel-title"><div><h2 id="genres-heading">Spending by genre</h2><p class="muted">Your month, broken down.</p></div><button class="text-button" id="manage-genres">Manage</button></div><div id="genre-breakdown"></div><button id="add-genre" class="add-genre">＋ Create a genre</button><p class="panel-note">Limits carry forward each month. Refunds reduce the genre’s spend.</p></aside>
+      <aside class="panel genres-panel" aria-labelledby="genres-heading"><div class="panel-title"><div><h2 id="genres-heading">Spending by genre</h2><p class="muted">Your pay period, broken down.</p></div><button class="text-button" id="manage-genres">Manage</button></div><div id="genre-breakdown"></div><button id="add-genre" class="add-genre">＋ Create a genre</button><p class="panel-note">Limits carry forward each pay period. Refunds reduce the genre’s spend.</p></aside>
     </div>
     <footer class="page-footer"><span>No bank connection. No subscription. Just your numbers.</span><span>Local · Private · Yours</span></footer>
   </main>
@@ -56,7 +56,8 @@
 
   <dialog id="genres-dialog" aria-labelledby="manage-title"><div class="dialog-heading"><div><p class="eyebrow">MAKE IT PERSONAL</p><h2 id="manage-title">Your genres</h2></div><button class="icon-button close-dialog" aria-label="Close genres">×</button></div><p class="muted">Name your genres and decide what counts as spending.</p><div id="genre-management-list"></div><div class="dialog-actions"><button class="button quiet close-dialog">Done</button><button id="manage-add-genre" class="button primary">Create a genre</button></div></dialog>
 
-  <dialog id="genre-dialog" aria-labelledby="genre-title"><form id="genre-form"><div class="dialog-heading"><div><p class="eyebrow">A PLACE FOR EVERY PURCHASE</p><h2 id="genre-title">Create a genre</h2></div><button type="button" class="icon-button close-dialog" aria-label="Close genre editor">×</button></div><label class="field">Genre name<input id="genre-name" type="text" maxlength="60" placeholder="e.g. Groceries" required autocomplete="off"></label><label class="check-field"><input id="genre-excluded" type="checkbox"><span>Exclude from spending<small>For repayments, transfers or anything you don’t want counted.</small></span></label><label class="field" id="limit-field">Monthly spending limit <span class="optional">optional</span><div class="currency-input"><span>£</span><input id="genre-limit" type="number" min="0" step="0.01" inputmode="decimal" placeholder="No limit"></div></label><p id="limit-note" class="fine-print"></p><p id="genre-error" class="error-message" role="alert" hidden></p><div class="dialog-actions"><button type="button" class="button quiet close-dialog">Cancel</button><button type="submit" class="button primary" id="save-genre">Save genre</button></div></form></dialog>
+  <dialog id="genre-dialog" aria-labelledby="genre-title"><form id="genre-form"><div class="dialog-heading"><div><p class="eyebrow">A PLACE FOR EVERY PURCHASE</p><h2 id="genre-title">Create a genre</h2></div><button type="button" class="icon-button close-dialog" aria-label="Close genre editor">×</button></div><label class="field">Genre name<input id="genre-name" type="text" maxlength="60" placeholder="e.g. Groceries" required autocomplete="off"></label><label class="check-field"><input id="genre-excluded" type="checkbox"><span>Exclude from spending<small>For repayments, transfers or anything you don’t want counted.</small></span></label><label class="field" id="limit-field">Spending limit per pay period <span class="optional">optional</span><div class="currency-input"><span>£</span><input id="genre-limit" type="number" min="0" step="0.01" inputmode="decimal" placeholder="No limit"></div></label><p id="limit-note" class="fine-print"></p><p id="genre-error" class="error-message" role="alert" hidden></p><div class="dialog-actions"><button type="button" class="button quiet close-dialog">Cancel</button><button type="submit" class="button primary" id="save-genre">Save genre</button></div></form></dialog>
+  <dialog id="payday-dialog" aria-labelledby="payday-title"><form id="payday-form"><div class="dialog-heading"><div><p class="eyebrow">YOUR BUDGET, YOUR TIMING</p><h2 id="payday-title">Set your payday</h2></div><button type="button" class="icon-button close-dialog" aria-label="Close payday settings">×</button></div><label class="field">Day of the month<input id="payday" type="number" min="1" max="31" step="1" required inputmode="numeric"></label><p class="muted">Each period starts on payday and ends the day before your next payday. For example, day 25 gives you 25 November to 24 December.</p><p class="fine-print">If a month is shorter, payday falls on its last day. No weekend or bank holiday adjustments are made.</p><p class="fine-print">Changing payday regroups all transactions. Existing limits apply to the pay period starting in the same month; saved tags stay in place.</p><p id="payday-error" class="error-message" role="alert" hidden></p><div class="dialog-actions"><button type="button" class="button quiet close-dialog">Cancel</button><button type="submit" class="button primary" id="save-payday">Save payday</button></div></form></dialog>
   <div id="toast" class="toast" role="status" hidden></div>
   <div id="loading-error" class="connection-error" role="alert" hidden></div>
 </body>

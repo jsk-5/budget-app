@@ -3,8 +3,9 @@
 const $ = id => document.getElementById(id);
 const gbp = pennies => new Intl.NumberFormat('en-GB', {style:'currency', currency:'GBP'}).format(pennies / 100);
 const localMonth = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; };
-const monthLabel = month => new Date(`${month}-01T12:00:00`).toLocaleDateString('en-GB',{month:'long',year:'numeric'});
 const dateLabel = date => new Date(`${date}T12:00:00`).toLocaleDateString('en-GB',{day:'numeric',month:'short'});
+const fullDate = date => new Date(`${date}T12:00:00`).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'});
+const periodLabel = () => `${fullDate(state.period_start)} – ${fullDate(state.period_end)}`;
 let state = null;
 let token = '';
 let csvText = '', csvName = '', preview = null;
@@ -35,9 +36,11 @@ async function api(path, data) {
 async function refresh() {
   const version = ++refreshVersion;
   try {
-    const next = await api(`/api/state?month=${encodeURIComponent($('month').value)}`);
+    const month = $('month').value;
+    const next = await api(`/api/state${month ? '?month='+encodeURIComponent(month) : ''}`);
     if (version !== refreshVersion) return;
     state = next; token = next.token;
+    $('month').value = next.month;
     showError('loading-error', '');
     render();
   } catch (error) {
@@ -50,6 +53,8 @@ function totals() {
   return sums;
 }
 function render() {
+  $('period-range').textContent = periodLabel();
+  $('open-payday').textContent = `Payday: day ${state.payday} · Change`;
   const sums = totals();
   const included = state.transactions.filter(t => !t.excluded);
   const untagged = state.transactions.filter(t => t.genre_id === null);
@@ -60,7 +65,7 @@ function render() {
   $('show-untagged').disabled = !untagged.length;
   $('over-count').replaceChildren(document.createTextNode(`${over.length} `), el('small','',over.length === 1 ? 'genre' : 'genres'));
   $('over-detail').textContent = over.length ? `${gbp(over.reduce((a,g)=>a+sums.get(g.id)-g.spending_limit,0))} above your genre limits.` : limited.length ? 'Within your genre limits so far.' : 'Set a genre limit to track your spending.';
-  $('transaction-count').textContent = `${state.transactions.length} transactions · ${monthLabel(state.month)}`;
+  $('transaction-count').textContent = `${state.transactions.length} transactions · ${periodLabel()}`;
   const selected = $('genre-filter').value;
   $('genre-filter').replaceChildren(option('all','All genres'),option('untagged','Untagged'),...state.genres.map(g=>option(g.id,g.name)));
   $('genre-filter').value = [...$('genre-filter').options].some(o=>o.value===selected) ? selected : 'all';
@@ -113,8 +118,8 @@ function renderTransactions() {
   $('empty-state').hidden = !!filtered.length;
   const hasTransactions = state.transactions.length > 0;
   const anyImports = state.total_transactions > 0;
-  $('empty-title').textContent = hasTransactions ? 'No matching transactions' : anyImports ? 'A fresh page for this month' : 'Make this month yours';
-  $('empty-description').textContent = hasTransactions ? 'Try another genre or change your search.' : anyImports ? 'No transactions in this month. Choose another month or import a CSV.' : 'Import a Barclaycard CSV to start organising your spending.';
+  $('empty-title').textContent = hasTransactions ? 'No matching transactions' : anyImports ? 'A fresh page for this pay period' : 'Make this pay period yours';
+  $('empty-description').textContent = hasTransactions ? 'Try another genre or change your search.' : anyImports ? 'No transactions in this pay period. Choose another period or import a CSV.' : 'Import a Barclaycard CSV to start organising your spending.';
   $('empty-import').hidden = hasTransactions;
   $('empty-import').textContent = anyImports ? 'Import CSV' : 'Import your first CSV';
   $('filter-count').textContent = `${filtered.length} of ${state.transactions.length} transactions`;
@@ -156,7 +161,7 @@ function renderGenreManagement() {
   const target = $('genre-management-list'); target.replaceChildren();
   for (const g of state.genres) {
     const row = el('div','manage-row'); const label = el('div');
-    label.append(el('strong','',g.name),el('small','',g.excluded ? 'Excluded from spending' : g.spending_limit!==null ? `${gbp(g.spending_limit)} monthly limit` : 'No spending limit'));
+    label.append(el('strong','',g.name),el('small','',g.excluded ? 'Excluded from spending' : g.spending_limit!==null ? `${gbp(g.spending_limit)} per pay period` : 'No spending limit'));
     const button = el('button','button secondary','Edit'); button.addEventListener('click',()=>openGenre(g));
     button.setAttribute('aria-label',`Edit ${g.name}`); row.append(label,button); target.append(row);
   }
@@ -168,7 +173,7 @@ function openGenre(genre=null) {
   $('genre-excluded').checked = !!genre?.excluded;
   initialLimit = genre?.spending_limit!==null && genre?.spending_limit!==undefined ? (genre.spending_limit/100).toFixed(2) : '';
   $('genre-limit').value = initialLimit;
-  $('limit-note').textContent = `A limit change applies from ${monthLabel(state.month)} onward. Earlier months keep their limits. Exclusion applies to all months.`;
+  $('limit-note').textContent = `A limit change applies to ${periodLabel()} and later pay periods. Earlier periods keep their limits. Exclusion applies to every period.`;
   toggleExcluded(); showError('genre-error',''); $('genre-dialog').showModal(); $('genre-name').focus();
 }
 function toggleExcluded() {
@@ -216,7 +221,8 @@ function renderPreview() {
   $('import-preview').hidden=false;
   $('new-count').textContent=preview.added; $('duplicate-count').textContent=preview.duplicates;
   $('invalid-count').textContent=preview.errors.length;
-  $('import-range').textContent=preview.rows.length ? `${preview.rows.length} valid transactions · ${preview.months.map(monthLabel).join(' and ')}` : 'No valid transactions';
+  const dates=preview.rows.map(r=>r.date).sort();
+  $('import-range').textContent=dates.length ? `${preview.rows.length} valid transactions · CSV dates ${fullDate(dates[0])} – ${fullDate(dates.at(-1))}` : 'No valid transactions';
   showError('invalid-rows',preview.errors.length ? preview.errors.map(e=>`Row ${e.line}: ${e.message}`).join('\n') : '');
   $('preview-rows').replaceChildren();
   for (const r of preview.rows.slice(0,200)) {
@@ -235,7 +241,7 @@ async function confirmImport() {
   try {
     const result=await api('/api/import',{csv:csvText,filename:csvName});
     $('import-dialog').close();
-    if(result.months.length && !result.months.includes($('month').value)) $('month').value=result.months.at(-1);
+    if(result.periods.length && !result.periods.includes($('month').value)) $('month').value=result.periods.at(-1);
     csvText=''; preview=null; await refresh();
     toast(`${result.added} transactions imported. ${result.duplicates} duplicates skipped.`);
   } catch(error) {showError('import-error',error.message);$('confirm-import').disabled=false;}
@@ -245,10 +251,26 @@ function stepMonth(delta) {
   const d=new Date(`${$('month').value || localMonth()}-01T12:00:00`); d.setMonth(d.getMonth()+delta);
   $('month').value=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; refresh();
 }
-$('month').value=localMonth();
+function openPayday() {
+  if (!state) return;
+  $('payday').value=state.payday;
+  showError('payday-error',''); $('payday-dialog').showModal(); $('payday').focus();
+}
+async function savePayday(event) {
+  event.preventDefault(); $('save-payday').disabled=true; showError('payday-error','');
+  try {
+    await api('/api/settings',{payday:Number($('payday').value)});
+    $('payday-dialog').close(); $('month').value=''; await refresh();
+    toast('Payday saved. Showing your current pay period.');
+  } catch(error) {showError('payday-error',error.message);}
+  finally {$('save-payday').disabled=false;}
+}
+$('month').value='';
 $('month').addEventListener('change',()=>{if($('month').value) refresh();});
 $('previous-month').addEventListener('click',()=>stepMonth(-1));
 $('next-month').addEventListener('click',()=>stepMonth(1));
+$('open-payday').addEventListener('click',openPayday);
+$('payday-form').addEventListener('submit',savePayday);
 $('search').addEventListener('input',()=>{if(state)renderTransactions();});
 $('genre-filter').addEventListener('change',()=>{if(state)renderTransactions();});
 $('show-untagged').addEventListener('click',()=>{$('genre-filter').value='untagged';$('search').value='';renderTransactions();$('transactions-heading').scrollIntoView({behavior:'smooth',block:'start'});});
