@@ -73,3 +73,9 @@ python3 -m unittest discover -s tests -v
 ```
 
 Tests use temporary databases and synthetic transactions, not your financial data.
+
+## Manual transactions
+
+Choose **Add transaction**, enter the date, merchant, positive amount and purchase or refund type, then choose a genre or use the remembered merchant genre. The app opens the entry’s payday period after saving. Refunds reduce spending. Genre choices are remembered for future entries and imports.
+
+Manual entries are labelled **Manual** and have a **Remove** button for mistakes. They are stored locally and included in backups. They are separate from CSV duplicate detection: if an entry later appears in a CSV, remove the manual copy to avoid double counting.

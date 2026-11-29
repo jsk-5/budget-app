@@ -15,8 +15,8 @@
   </header>
   <main>
     <section class="page-heading">
-      <div><p class="eyebrow">YOUR MONEY, AT A GLANCE</p><h1>A little clarity.<br> A better month.</h1><p class="intro">Import your transactions. Give them a genre. See where you stand.</p></div>
-      <button class="button primary" id="open-import"><span aria-hidden="true">＋</span> Import CSV</button>
+      <div><p class="eyebrow">YOUR MONEY, AT A GLANCE</p><h1>A little clarity.<br> A better month.</h1><p class="intro">Add or import transactions. Give them a genre. See where you stand.</p></div>
+      <div class="entry-actions"><button class="button secondary" id="open-manual">Add transaction</button><button class="button primary" id="open-import"><span aria-hidden="true">＋</span> Import CSV</button></div>
     </section>
 
     <div class="month-toolbar">
@@ -32,7 +32,7 @@
 
     <div class="content-grid">
       <section class="panel transactions-panel" aria-labelledby="transactions-heading">
-        <div class="panel-title"><div><h2 id="transactions-heading">Transactions</h2><p id="transaction-count" class="muted">Nothing imported yet</p></div><span class="subtle-badge">Barclaycard</span></div>
+        <div class="panel-title"><div><h2 id="transactions-heading">Transactions</h2><p id="transaction-count" class="muted">Nothing imported yet</p></div><span class="subtle-badge">CSV + manual</span></div>
         <div class="filters"><label class="search-field"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Find a transaction…" aria-label="Search transactions"></label><label class="sr-only" for="genre-filter">Filter by genre</label><select id="genre-filter"><option value="all">All genres</option><option value="untagged">Untagged</option></select></div>
         <div id="empty-state" class="empty-state" hidden><div class="empty-icon" aria-hidden="true">≡</div><h3 id="empty-title">Make this pay period yours</h3><p id="empty-description">Import a Barclaycard CSV to start organising your spending.</p><button id="empty-import" class="button secondary">Import your first CSV</button></div>
         <div class="table-wrap" id="transaction-table"><table><thead><tr><th scope="col">Date</th><th scope="col">Transaction</th><th scope="col" class="amount">Amount</th><th scope="col">Genre</th></tr></thead><tbody id="transactions"></tbody></table></div>
@@ -44,6 +44,18 @@
     <footer class="page-footer"><span>No bank connection. No subscription. Just your numbers.</span><span>Local · Private · Yours</span></footer>
   </main>
 
+  <dialog id="manual-dialog" aria-labelledby="manual-title"><form id="manual-form">
+    <div class="dialog-heading"><h2 id="manual-title">Add transaction</h2><button type="button" class="icon-button close-dialog" aria-label="Close transaction form">×</button></div>
+    <label class="field">Date<input id="manual-date" type="date" required></label>
+    <label class="field">Merchant<input id="manual-merchant" type="text" maxlength="120" required autocomplete="off" placeholder="e.g. Local café"></label>
+    <label class="field">Type<select id="manual-kind"><option value="purchase">Purchase</option><option value="refund">Refund / credit</option></select></label>
+    <label class="field">Amount (£)<input id="manual-amount" type="number" min="0.01" step="0.01" required inputmode="decimal" placeholder="0.00"></label>
+    <label class="field">Genre<select id="manual-genre"></select></label>
+    <p class="fine-print">Your genre choice is remembered for this merchant. Refunds reduce spending.</p>
+    <p class="fine-print">Manual entries are separate from CSV imports. If you later import the same purchase, remove its manual entry to avoid counting it twice.</p>
+    <p id="manual-error" class="error-message" role="alert" hidden></p>
+    <div class="dialog-actions"><button type="button" class="button quiet close-dialog">Cancel</button><button type="submit" id="save-manual" class="button primary">Add transaction</button></div>
+  </form></dialog>
   <dialog id="import-dialog" aria-labelledby="import-title">
     <div class="dialog-heading"><div><p class="eyebrow">BRING YOUR NUMBERS</p><h2 id="import-title">Import Barclaycard CSV</h2></div><button class="icon-button close-dialog" aria-label="Close import">×</button></div>
     <p class="muted">Choose a transaction export. You’ll review it before anything is saved.</p>

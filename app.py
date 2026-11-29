@@ -154,6 +154,8 @@ class Store:
                     UNIQUE(fingerprint, occurrence));
                 CREATE INDEX IF NOT EXISTS transactions_date ON transactions(date);
             ''')
+            if 'source' not in {r['name'] for r in db.execute('PRAGMA table_info(transactions)')}:
+                db.execute("ALTER TABLE transactions ADD COLUMN source TEXT NOT NULL DEFAULT 'csv'")
             if db.execute("SELECT 1 FROM settings WHERE key='repayment_genre'").fetchone() is None:
                 cursor = db.execute("INSERT INTO genres(name,excluded) VALUES('Card repayment',1)")
                 db.execute("INSERT INTO settings VALUES('repayment_genre',?)", (str(cursor.lastrowid),))
@@ -221,6 +223,61 @@ class Store:
                     db.execute('INSERT INTO transactions(' + ','.join(fields) + ',import_id) VALUES(' +
                                ','.join('?' for _ in range(11)) + ')', [r[k] for k in fields] + [cursor.lastrowid])
             return self.preview_result(rows, errors)
+
+    def add_manual(self, data):
+        date = data.get('date', '')
+        if not isinstance(date, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', date):
+            raise ValueError('Choose a valid date.')
+        parsed_date = dt.date.fromisoformat(date)
+        merchant = clean(str(data.get('merchant', '')))
+        if not merchant or len(merchant) > 120:
+            raise ValueError('Enter a merchant of 1–120 characters.')
+        amount = money(data.get('amount', ''))
+        if amount <= 0:
+            raise ValueError('Enter an amount greater than zero.')
+        kind = data.get('kind')
+        if kind not in ('purchase', 'refund'):
+            raise ValueError('Choose purchase or refund.')
+        request_id = data.get('request_id', '')
+        if not isinstance(request_id, str) or not re.fullmatch(r'[a-f0-9]{32}', request_id):
+            raise ValueError('Reopen the transaction form and try again.')
+        fingerprint = 'manual:' + request_id
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            period = period_month(parsed_date, self.payday(db))
+            period_bounds(period, self.payday(db))
+            existing = db.execute('SELECT id,date FROM transactions WHERE fingerprint=?', (fingerprint,)).fetchone()
+            if existing:
+                return {'id': existing['id'], 'period': period_month(dt.date.fromisoformat(existing['date']), self.payday(db))}
+            genre_id = data.get('genre_id')
+            if 'genre_id' not in data:
+                remembered = db.execute('SELECT genre_id FROM merchant_genres WHERE merchant_key=?', (merchant.casefold(),)).fetchone()
+                genre_id = remembered[0] if remembered else None
+            if genre_id is not None and (type(genre_id) is not int or not db.execute('SELECT 1 FROM genres WHERE id=?', (genre_id,)).fetchone()):
+                raise ValueError('Genre not found.')
+            batch = db.execute('INSERT INTO imports(filename,imported_at,added) VALUES(?,?,1)',
+                               ('Manual entry', dt.datetime.now(dt.timezone.utc).isoformat())).lastrowid
+            transaction_id = db.execute('''INSERT INTO transactions
+                (date,account,amount,subcategory,memo,merchant,merchant_key,fingerprint,occurrence,genre_id,import_id,source)
+                VALUES(?,?,?,?,?,?,?,?,1,?,?,'manual')''',
+                (date, 'Manual', amount if kind == 'purchase' else -amount,
+                 'Purchase' if kind == 'purchase' else 'Refund', merchant, merchant,
+                 merchant.casefold(), fingerprint, genre_id, batch)).lastrowid
+            if 'genre_id' in data:
+                db.execute('''INSERT INTO merchant_genres VALUES(?,?) ON CONFLICT(merchant_key)
+                           DO UPDATE SET genre_id=excluded.genre_id''', (merchant.casefold(), genre_id))
+        return {'id': transaction_id, 'period': period}
+
+    def delete_manual(self, transaction_id):
+        with self.connect() as db:
+            if type(transaction_id) is not int:
+                raise ValueError('Choose a manual transaction.')
+            row = db.execute("SELECT import_id FROM transactions WHERE id=? AND source='manual'", (transaction_id,)).fetchone()
+            if not row:
+                raise ValueError('Manual transaction not found.')
+            db.execute('DELETE FROM transactions WHERE id=?', (transaction_id,))
+            db.execute('DELETE FROM imports WHERE id=?', (row['import_id'],))
+        return {'saved': True}
 
     @staticmethod
     def payday(db):
@@ -372,6 +429,10 @@ class Handler(BaseHTTPRequestHandler):
                 result = self.server.store.save_genre(data)
             elif path == '/api/settings':
                 result = self.server.store.save_settings(data)
+            elif path == '/api/manual':
+                result = self.server.store.add_manual(data)
+            elif path == '/api/manual/delete':
+                result = self.server.store.delete_manual(data.get('id'))
             elif path == '/api/tag':
                 result = self.server.store.tag(data.get('id'), data.get('genre_id'))
             else:

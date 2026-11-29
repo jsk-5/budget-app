@@ -4,3 +4,5 @@
 
 /* Payday navigation */
 .period-navigation{min-width:0}#period-range{margin:5px 0 0 48px;font-size:14px}#payday-dialog{max-width:500px}.month-toolbar{gap:16px;flex-wrap:wrap}#open-payday{font-size:14px}@media(max-width:600px){#period-range{margin-left:0;font-size:13px}#open-payday{padding:10px;font-size:12px}.month-toolbar{align-items:flex-start}}
+
+.entry-actions{display:flex;gap:10px;flex-wrap:wrap}#manual-dialog{max-width:500px}#manual-dialog .field{margin-top:16px}#manual-dialog select{display:block;width:100%;max-width:none;margin-top:10px;padding:12px;font-size:16px}.manual-remove{display:block;margin-top:6px;font-size:12px}@media(max-width:600px){.page-heading{flex-wrap:wrap}.entry-actions{width:100%}}

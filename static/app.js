@@ -8,6 +8,7 @@ const fullDate = date => new Date(`${date}T12:00:00`).toLocaleDateString('en-GB'
 const periodLabel = () => `${fullDate(state.period_start)} – ${fullDate(state.period_end)}`;
 let state = null;
 let token = '';
+let manualRequestID = '';
 let csvText = '', csvName = '', preview = null;
 let editingGenre = null, initialLimit = '';
 let refreshVersion = 0, fileVersion = 0, toastTimer;
@@ -85,7 +86,18 @@ function renderTransactions() {
     const description = el('td');
     const merchant = el('span','merchant-name',t.merchant); merchant.title = t.memo;
     const kind = t.subcategory.toLowerCase()==='payment received' ? 'Card repayment' : t.amount<0 ? 'Refund / credit' : t.subcategory;
-    description.append(merchant,el('span','transaction-subtitle',kind));
+    description.append(merchant,el('span','transaction-subtitle',kind + (t.source==='manual' ? ' · Manual' : '')));
+    if (t.source==='manual') {
+      const remove = el('button','text-button manual-remove','Remove');
+      remove.setAttribute('aria-label',`Remove manual transaction: ${t.merchant}, ${gbp(t.amount)}`);
+      remove.addEventListener('click', async () => {
+        if (!confirm(`Remove ${t.merchant} (${gbp(t.amount)})?`)) return;
+        remove.disabled=true;
+        try { await api('/api/manual/delete',{id:t.id}); await refresh(); toast('Manual transaction removed.'); }
+        catch(error) {remove.disabled=false; toast(error.message);}
+      });
+      description.append(remove);
+    }
     const amount = el('td',`amount${t.amount<0?' refund':''}`,gbp(t.amount));
     const genreCell = el('td');
     const select = el('select',`transaction-genre${t.genre_id===null?' untagged':''}`);
@@ -119,7 +131,7 @@ function renderTransactions() {
   const hasTransactions = state.transactions.length > 0;
   const anyImports = state.total_transactions > 0;
   $('empty-title').textContent = hasTransactions ? 'No matching transactions' : anyImports ? 'A fresh page for this pay period' : 'Make this pay period yours';
-  $('empty-description').textContent = hasTransactions ? 'Try another genre or change your search.' : anyImports ? 'No transactions in this pay period. Choose another period or import a CSV.' : 'Import a Barclaycard CSV to start organising your spending.';
+  $('empty-description').textContent = hasTransactions ? 'Try another genre or change your search.' : anyImports ? 'No transactions in this pay period. Choose another period, add a transaction or import a CSV.' : 'Add a transaction or import a Barclaycard CSV to start organising your spending.';
   $('empty-import').hidden = hasTransactions;
   $('empty-import').textContent = anyImports ? 'Import CSV' : 'Import your first CSV';
   $('filter-count').textContent = `${filtered.length} of ${state.transactions.length} transactions`;
@@ -191,6 +203,30 @@ async function saveGenre(event) {
     $('genre-dialog').close(); await refresh(); toast('Genre saved.');
   } catch(error) { showError('genre-error',error.message); }
   finally { $('save-genre').disabled = false; }
+}
+function openManual() {
+  if (!state) return;
+  $('manual-form').reset();
+  const today=new Date();
+  const date=`${localMonth()}-${String(today.getDate()).padStart(2,'0')}`;
+  $('manual-date').value=date>=state.period_start && date<=state.period_end ? date : state.period_start;
+  $('manual-genre').replaceChildren(option('auto','Use remembered genre'),option('','Untagged'),...state.genres.map(g=>option(g.id,g.name)));
+  manualRequestID=Array.from(crypto.getRandomValues(new Uint8Array(16)), b=>b.toString(16).padStart(2,'0')).join('');
+  showError('manual-error',''); $('manual-dialog').showModal(); $('manual-merchant').focus();
+}
+async function saveManual(event) {
+  event.preventDefault(); $('save-manual').disabled=true; showError('manual-error','');
+  try {
+    const data={date:$('manual-date').value,merchant:$('manual-merchant').value,
+      amount:$('manual-amount').value,kind:$('manual-kind').value,request_id:manualRequestID};
+    const genre=$('manual-genre').value;
+    if (genre!=='auto') data.genre_id=genre==='' ? null : Number(genre);
+    const result=await api('/api/manual',data);
+    $('manual-dialog').close(); $('month').value=result.period;
+    $('search').value=''; $('genre-filter').value='all';
+    await refresh(); toast('Transaction added.');
+  } catch(error) {showError('manual-error',error.message);}
+  finally {$('save-manual').disabled=false;}
 }
 function openImport() {
   if (!state) return;
@@ -274,6 +310,8 @@ $('payday-form').addEventListener('submit',savePayday);
 $('search').addEventListener('input',()=>{if(state)renderTransactions();});
 $('genre-filter').addEventListener('change',()=>{if(state)renderTransactions();});
 $('show-untagged').addEventListener('click',()=>{$('genre-filter').value='untagged';$('search').value='';renderTransactions();$('transactions-heading').scrollIntoView({behavior:'smooth',block:'start'});});
+$('open-manual').addEventListener('click',openManual);
+$('manual-form').addEventListener('submit',saveManual);
 $('open-import').addEventListener('click',openImport);
 $('empty-import').addEventListener('click',openImport);
 $('csv-file').addEventListener('change',readFile);

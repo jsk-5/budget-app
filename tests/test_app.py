@@ -32,6 +32,46 @@ class BudgetTests(unittest.TestCase):
     def genre(self, name='Food', limit='100', month='2026-11', excluded=False):
         return self.store.save_genre(dict(name=name, limit=limit, month=month, excluded=excluded))['id']
 
+    def manual(self, **changes):
+        import secrets
+        return dict(date='2026-11-25', merchant='CAFE', amount='12.50',
+                    kind='purchase', request_id=secrets.token_hex(16)) | changes
+
+    def test_manual_purchases_refunds_memory_and_pay_period(self):
+        self.store.save_settings({'payday':25})
+        genre = self.genre()
+        result = self.store.add_manual(self.manual(genre_id=genre))
+        self.store.add_manual(self.manual(kind='refund', amount='2.50'))
+        state = Store(self.path).state('2026-11')
+        self.assertEqual(result['period'], '2026-11')
+        self.assertEqual(sum(t['amount'] for t in state['transactions']), 1000)
+        self.assertTrue(all(t['genre_id']==genre and t['source']=='manual' for t in state['transactions']))
+        self.assertEqual(self.store.state('2026-10')['transactions'], [])
+        self.assertEqual(self.store.preview(csv_text(purchase()))['rows'][0]['genre_id'], genre)
+
+    def test_manual_retry_does_not_duplicate_but_distinct_entries_do(self):
+        entry = self.manual()
+        first = self.store.add_manual(entry)
+        self.assertEqual(self.store.add_manual(entry), first)
+        self.store.add_manual(self.manual())
+        self.assertEqual(self.store.state('2026-11')['total_transactions'], 2)
+        source = csv_text(purchase('25/11/2026', '12.50', 'CAFE'))
+        self.assertEqual(self.store.commit_import(source, 'test.csv')['added'], 1)
+        self.assertEqual(self.store.commit_import(source, 'test.csv')['added'], 0)
+        self.store.delete_manual(first['id'])
+        rows = self.store.state('2026-11')['transactions']
+        self.assertEqual(len(rows), 2)
+        with self.assertRaises(ValueError):
+            self.store.delete_manual(next(t['id'] for t in rows if t['source']=='csv'))
+
+    def test_invalid_manual_entries_do_not_save(self):
+        for changes in ({'date':'2026-02-30'}, {'date':'20261125'}, {'merchant':' '},
+                        {'amount':'0'}, {'amount':'-1'}, {'amount':'1.234'},
+                        {'kind':'unknown'}, {'genre_id':999}, {'genre_id':True}, {'request_id':''}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.store.add_manual(self.manual(**changes))
+        self.assertEqual(self.store.state('2026-11')['total_transactions'], 0)
+
     def test_same_file_and_overlapping_imports_preserve_identical_purchases(self):
         a = purchase()
         first = csv_text(a, a, purchase('11/11/2026'))
